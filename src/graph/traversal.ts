@@ -19,8 +19,9 @@ export function findReachableNodes(graph: CallGraph, maxDepth: number): Set<stri
   const reachable = new Set<string>();
   const queue = graph.entryPoints.map((entryPoint) => ({ id: entryPoint, depth: 0 }));
 
-  while (queue.length > 0) {
-    const current = queue.shift();
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++];
     if (!current || reachable.has(current.id)) {
       continue;
     }
@@ -54,8 +55,9 @@ export function findPathTo(graph: CallGraph, targetNodeId: string): string[] | n
     previous.set(entryPoint, null);
   }
 
-  while (queue.length > 0) {
-    const current = queue.shift();
+  let head = 0;
+  while (head < queue.length) {
+    const current = queue[head++];
     if (!current || visited.has(current)) {
       continue;
     }
@@ -66,10 +68,10 @@ export function findPathTo(graph: CallGraph, targetNodeId: string): string[] | n
       const path: string[] = [];
       let cursor: string | null = current;
       while (cursor) {
-        path.unshift(cursor);
+        path.push(cursor);
         cursor = previous.get(cursor) ?? null;
       }
-      return path;
+      return path.reverse();
     }
 
     for (const neighbor of adjacency.get(current) ?? []) {
