@@ -57,29 +57,28 @@ function entryFiles(target: string, packageDir: string): string[] {
   return file ? [file] : [];
 }
 
-// A file or folder that cannot be read (a dangling symlink, no permission) is skipped with a warning, once per path,
-// never fatal.
-const unreadable = new Set<string>();
-function readable<T>(file: string, read: () => T): T | null {
+// A file or folder that cannot be read (a dangling symlink, no permission) is skipped with a warning, once per path
+// within a run, never fatal.
+function readable<T>(file: string, read: () => T, warned: Set<string>): T | null {
   try {
     return read();
   } catch (error) {
-    if (!unreadable.has(file)) {
-      unreadable.add(file);
+    if (!warned.has(file)) {
+      warned.add(file);
       logger.warn({ file, error: error instanceof Error ? error.message : String(error) }, "Skipping a file that cannot be read");
     }
     return null;
   }
 }
 
-function packageJsonAt(directory: string): Record<string, unknown> | null {
+function packageJsonAt(directory: string, warned: Set<string>): Record<string, unknown> | null {
   const packageJsonPath = path.join(directory, "package.json");
-  const text = existsSync(packageJsonPath) ? readable(packageJsonPath, () => readFileSync(packageJsonPath, "utf8")) : null;
+  const text = existsSync(packageJsonPath) ? readable(packageJsonPath, () => readFileSync(packageJsonPath, "utf8"), warned) : null;
   return text === null ? null : (JSON.parse(text) as Record<string, unknown>);
 }
 
-function workspaceDirectories(cwd: string): string[] {
-  const packageJson = packageJsonAt(cwd);
+function workspaceDirectories(cwd: string, warned: Set<string>): string[] {
+  const packageJson = packageJsonAt(cwd, warned);
   const workspaces = packageJson?.workspaces;
   if (!Array.isArray(workspaces)) {
     return [];
@@ -93,9 +92,9 @@ function workspaceDirectories(cwd: string): string[] {
         continue;
       }
 
-      for (const entry of readable(baseDir, () => readdirSync(baseDir)) ?? []) {
+      for (const entry of readable(baseDir, () => readdirSync(baseDir), warned) ?? []) {
         const fullPath = path.join(baseDir, entry);
-        if (readable(fullPath, () => statSync(fullPath))?.isDirectory() && existsSync(path.join(fullPath, "package.json"))) {
+        if (readable(fullPath, () => statSync(fullPath), warned)?.isDirectory() && existsSync(path.join(fullPath, "package.json"))) {
           directories.push(fullPath);
         }
       }
@@ -115,12 +114,12 @@ function hasPackageLock(directory: string): boolean {
   return existsSync(path.join(directory, "package-lock.json")) || existsSync(path.join(directory, "node_modules", ".package-lock.json"));
 }
 
-function collectInstalledPackages(cwd: string): { installedPackages: InstalledPackage[]; usedByDependencies: Set<string> } {
+function collectInstalledPackages(cwd: string, warned: Set<string>): { installedPackages: InstalledPackage[]; usedByDependencies: Set<string> } {
   const installedPackages = new Map<string, InstalledPackage>();
   const usedByDependencies = new Set<string>();
   let foundLockfile = false;
 
-  for (const packageDir of [cwd, ...workspaceDirectories(cwd)]) {
+  for (const packageDir of [cwd, ...workspaceDirectories(cwd, warned)]) {
     if (!hasPackageLock(packageDir)) {
       continue;
     }
@@ -143,8 +142,8 @@ function collectInstalledPackages(cwd: string): { installedPackages: InstalledPa
   return { installedPackages: [...installedPackages.values()], usedByDependencies };
 }
 
-function entryCandidatesForPackage(packageDir: string): string[] {
-  const packageJson = packageJsonAt(packageDir);
+function entryCandidatesForPackage(packageDir: string, warned: Set<string>): string[] {
+  const packageJson = packageJsonAt(packageDir, warned);
   if (!packageJson) {
     return [];
   }
@@ -185,6 +184,10 @@ function entryCandidatesForPackage(packageDir: string): string[] {
 // An entry point the graph cannot start from leaves every verdict UNREACHABLE, so a given entry must exist (and
 // buildGraph fails on one it cannot parse), and a detected one that is missing or not code is dropped with a warning.
 export function detectEntryPoints(cwd: string, explicitEntries?: string[]): string[] {
+  return detectEntryPointsWithWarned(cwd, explicitEntries, new Set<string>());
+}
+
+function detectEntryPointsWithWarned(cwd: string, explicitEntries: string[] | undefined, warned: Set<string>): string[] {
   if (explicitEntries && explicitEntries.length > 0) {
     return explicitEntries.map((entry) => {
       const file = resolveFileCandidate(path.resolve(cwd, entry));
@@ -196,9 +199,9 @@ export function detectEntryPoints(cwd: string, explicitEntries?: string[]): stri
     });
   }
 
-  const packageDirs = [cwd, ...workspaceDirectories(cwd)];
+  const packageDirs = [cwd, ...workspaceDirectories(cwd, warned)];
   const entryPoints = packageDirs
-    .flatMap((packageDir) => entryCandidatesForPackage(packageDir))
+    .flatMap((packageDir) => entryCandidatesForPackage(packageDir, warned))
     .filter((file) => {
       if (languageOf(file)) {
         return true;
@@ -219,17 +222,21 @@ export function detectEntryPoints(cwd: string, explicitEntries?: string[]): stri
 // Files whose names match `pattern`, except in node_modules, coverage, .git, .reachable-cache and `skip` (folder names,
 // or absolute paths).
 export function collectSourceFiles(cwd: string, pattern = /\.[cm]?[jt]sx?$/, skip = ["dist"]): string[] {
+  return collectSourceFilesWithWarned(cwd, pattern, skip, new Set<string>());
+}
+
+function collectSourceFilesWithWarned(cwd: string, pattern: RegExp, skip: string[], warned: Set<string>): string[] {
   const sourceFiles: string[] = [];
   const ignoredDirectories = new Set(["node_modules", "coverage", ".git", ".reachable-cache", ...skip]);
 
   function walk(directory: string): void {
-    for (const entry of readable(directory, () => readdirSync(directory)) ?? []) {
+    for (const entry of readable(directory, () => readdirSync(directory), warned) ?? []) {
       const fullPath = path.join(directory, entry);
       if (ignoredDirectories.has(entry) || ignoredDirectories.has(fullPath)) {
         continue;
       }
 
-      const stats = readable(fullPath, () => statSync(fullPath));
+      const stats = readable(fullPath, () => statSync(fullPath), warned);
       if (stats?.isDirectory()) {
         walk(fullPath);
         continue;
@@ -425,17 +432,17 @@ const MAX_PACKAGE_FILES = 2000;
 
 // The installed copy the app loads (node_modules of the project or a workspace), preferring the given version.
 // Uses behind a dynamic require are not seen.
-function readPackageCode(cwd: string, packageName: string, version: string, importedSubpaths: string[]): PackageCode | null {
-  const packageDirs = [cwd, ...workspaceDirectories(cwd)]
+function readPackageCode(cwd: string, packageName: string, version: string, importedSubpaths: string[], warned: Set<string>): PackageCode | null {
+  const packageDirs = [cwd, ...workspaceDirectories(cwd, warned)]
     .map((directory) => path.join(directory, "node_modules", packageName))
     .filter((directory) => existsSync(path.join(directory, "package.json")));
-  const packageDir = packageDirs.find((directory) => packageJsonAt(directory)?.version === version) ?? packageDirs[0];
+  const packageDir = packageDirs.find((directory) => packageJsonAt(directory, warned)?.version === version) ?? packageDirs[0];
   if (!packageDir) {
     return null;
   }
 
   // A manifest that cannot be read hides the package's entry files, so nothing is confirmed.
-  const manifest = packageJsonAt(packageDir);
+  const manifest = packageJsonAt(packageDir, warned);
   if (!manifest) {
     return null;
   }
@@ -486,8 +493,9 @@ function readPackageCode(cwd: string, packageName: string, version: string, impo
   const entryFiles = new Set(parsed.keys());
   const exportFiles = new Set(entryFiles);
   const queue = [...entryFiles];
-  while (queue.length > 0) {
-    const file = queue.shift() ?? "";
+  let head = 0;
+  while (head < queue.length) {
+    const file = queue[head++] ?? "";
     const module = parsed.get(file);
     const sources = [...(module?.imports ?? []).map((entry) => entry.source), ...(module?.exports ?? []).flatMap((entry) => entry.source ?? [])];
 
@@ -564,7 +572,7 @@ type Verdict = Omit<ReachabilityResult, "advisory">;
 
 // The app's own files are the only code in the graph: a verdict about dependency code is never UNREACHABLE. An
 // UNREACHABLE here still goes through the project and dependency searches in analyze().
-function verdictFor(cwd: string, graph: CallGraph, usedByDependencies: Set<string>) {
+function verdictFor(cwd: string, graph: CallGraph, usedByDependencies: Set<string>, warned: Set<string>) {
   const packageCode = new Map<string, PackageCode | null>();
 
   const unknown = (reason: UnknownReason): Verdict => ({ status: "UNKNOWN", callPath: null, reason });
@@ -577,7 +585,7 @@ function verdictFor(cwd: string, graph: CallGraph, usedByDependencies: Set<strin
       const subpaths = graph.edges
         .filter((edge) => edge.to === `pkg:${name}::module` && edge.importedFrom.startsWith(`${name}/`))
         .map((edge) => `.${edge.importedFrom.slice(name.length)}`);
-      packageCode.set(key, readPackageCode(cwd, name, version, [...new Set(subpaths)]));
+      packageCode.set(key, readPackageCode(cwd, name, version, [...new Set(subpaths)], warned));
     }
 
     const code = packageCode.get(key);
@@ -717,10 +725,22 @@ export function searchProject(
   skip: string[] = [],
   maxBytes = MAX_PROJECT_FILE_BYTES,
 ): ProjectSearch {
+  return searchProjectWithWarned(cwd, graph, symbols, packages, skip, maxBytes, new Set<string>());
+}
+
+function searchProjectWithWarned(
+  cwd: string,
+  graph: CallGraph,
+  symbols: string[],
+  packages: string[],
+  skip: string[],
+  maxBytes: number,
+  warned: Set<string>,
+): ProjectSearch {
   const graphFiles = new Set(
     [...graph.nodes.values()].filter((node) => node.name === "module" && !node.id.startsWith("pkg:")).map((node) => path.resolve(cwd, node.file)),
   );
-  const searched = collectSourceFiles(cwd, PROJECT_FILES, skip).filter((file) => !isSkippedTestFile(file, cwd));
+  const searched = collectSourceFilesWithWarned(cwd, PROJECT_FILES, skip, warned).filter((file) => !isSkippedTestFile(file, cwd));
   const mention = new RegExp(String.raw`(?<![\w$])(${symbols.map(escapeRegExp).join("|")})(?![\w$])`, "g");
   // In a config file a name joined by a hyphen is part of another word (prefer-template, my-template-app).
   const configMention = new RegExp(String.raw`(?<![\w$-])(${symbols.map(escapeRegExp).join("|")})(?![\w$-])`, "g");
@@ -741,18 +761,18 @@ export function searchProject(
     const parsed = graphFiles.has(file);
     const config = CONFIG_FILES.test(path.basename(file));
     if (!parsed && !config && path.extname(file) === "") {
-      const start = DOCUMENT.test(path.basename(file)) ? null : readable(file, () => fileStart(file));
+      const start = DOCUMENT.test(path.basename(file)) ? null : readable(file, () => fileStart(file), warned);
       if (start === null || start.includes("\0") || OTHER_INTERPRETER.test(interpreter(start))) {
         continue;
       }
     }
 
-    const size = readable(file, () => statSync(file).size);
+    const size = readable(file, () => statSync(file).size, warned);
     if (size !== null && size > maxBytes) {
       return { mentioned: new Set(symbols), opaque };
     }
 
-    const raw = size === null ? null : readable(file, () => readFileSync(file, "utf8"));
+    const raw = size === null ? null : readable(file, () => readFileSync(file, "utf8"), warned);
     if (raw === null || (config && OWN_OUTPUT.test(raw))) {
       continue;
     }
@@ -800,13 +820,17 @@ const MAX_DEPENDENCY_CODE_BYTES = 256 * 1024 * 1024;
 // each package to its folder in the store. null when the search cannot be complete: the code is too large to read in
 // full, or a package links out of the project (file:../shared).
 export function namedInDependencyCode(cwd: string, names: string[], maxBytes = MAX_DEPENDENCY_CODE_BYTES): Set<string> | null {
-  const projectDirs = [cwd, ...workspaceDirectories(cwd)];
+  return namedInDependencyCodeWithWarned(cwd, names, maxBytes, new Set<string>());
+}
+
+function namedInDependencyCodeWithWarned(cwd: string, names: string[], maxBytes: number, warned: Set<string>): Set<string> | null {
+  const projectDirs = [cwd, ...workspaceDirectories(cwd, warned)];
   const lockfileDirs = projectDirs.filter(hasPackageLock);
   // A version one lockfile leaves out (a workspace's dev tool) may be one another keeps, and a linked store holds it once.
   const kept = new Set(lockfileDirs.flatMap((directory) => parsePackageLock(directory).map(({ name, version }) => `${name}@${version}`)));
   const excluded = new Set(lockfileDirs.flatMap((directory) => [...excludedPackages(directory)]).filter((entry) => !kept.has(entry)));
   const installedId = (directory: string): string => {
-    const manifest = packageJsonAt(directory);
+    const manifest = packageJsonAt(directory, warned);
     return manifest ? `${String(manifest.name)}@${String(manifest.version)}` : "";
   };
   const specifier = new RegExp(String.raw`(['"\x60])(${names.map(escapeRegExp).join("|")})(?:/[^'"\x60\s]*)?\1`, "g");
@@ -817,7 +841,7 @@ export function namedInDependencyCode(cwd: string, names: string[], maxBytes = M
   // A link into the project is a workspace, whose code the graph reads; a link out of it is code this search skips. A
   // dangling link holds no code.
   const linksIntoProject = (link: string): boolean => {
-    const target = readable(link, () => realpathSync(link));
+    const target = readable(link, () => realpathSync(link), warned);
     const relative = target === null ? "" : path.relative(root, target);
     return !relative.startsWith("..") && !path.isAbsolute(relative);
   };
@@ -910,10 +934,11 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalyzeResult> {
     clearCache(cacheDir);
   }
 
-  const { installedPackages, usedByDependencies } = collectInstalledPackages(cwd);
-  const entryPoints = detectEntryPoints(cwd, options.entry);
-  const graph = buildGraph(collectSourceFiles(cwd), entryPoints, cwd);
-  const verdict = verdictFor(cwd, graph, usedByDependencies);
+  const warned = new Set<string>();
+  const { installedPackages, usedByDependencies } = collectInstalledPackages(cwd, warned);
+  const entryPoints = detectEntryPointsWithWarned(cwd, options.entry, warned);
+  const graph = buildGraph(collectSourceFilesWithWarned(cwd, /\.[cm]?[jt]sx?$/, ["dist"], warned), entryPoints, cwd);
+  const verdict = verdictFor(cwd, graph, usedByDependencies, warned);
   const osv: OsvSession = { fetched: new Map() };
   const results: ReachabilityResult[] = [];
   const unchecked: string[] = [];
@@ -945,12 +970,20 @@ export async function analyze(options: AnalyzeOptions): Promise<AnalyzeResult> {
   const unreachable = results.filter((result) => result.status === "UNREACHABLE" && !graph.opaque?.has(result.advisory.package));
   const { mentioned, opaque } =
     unreachable.length > 0
-      ? searchProject(cwd, graph, [...new Set(unreachable.map(symbolOf))], [...new Set(unreachable.map((result) => result.advisory.package))], [path.resolve(cacheDir)])
+      ? searchProjectWithWarned(
+          cwd,
+          graph,
+          [...new Set(unreachable.map(symbolOf))],
+          [...new Set(unreachable.map((result) => result.advisory.package))],
+          [path.resolve(cacheDir)],
+          MAX_PROJECT_FILE_BYTES,
+          warned,
+        )
       : { mentioned: new Set<string>(), opaque: new Set<string>() };
   const unresolved = (result: ReachabilityResult): boolean =>
     Boolean(graph.opaque?.has(result.advisory.package)) || opaque.has(result.advisory.package) || mentioned.has(symbolOf(result));
   const candidates = [...new Set(unreachable.filter((result) => !unresolved(result)).map((result) => result.advisory.package))];
-  const named = candidates.length > 0 ? namedInDependencyCode(cwd, candidates) : new Set<string>();
+  const named = candidates.length > 0 ? namedInDependencyCodeWithWarned(cwd, candidates, MAX_DEPENDENCY_CODE_BYTES, warned) : new Set<string>();
   const checked = results.map((result): ReachabilityResult => {
     if (result.status !== "UNREACHABLE") {
       return result;

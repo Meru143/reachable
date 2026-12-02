@@ -1067,6 +1067,27 @@ describe("analyzer", () => {
     warn.mockRestore();
   });
 
+  it("warns about an unreadable path again in a subsequent run instead of leaking module state", async () => {
+    mockOsv({ lodash: [templateAdvisory] });
+    const cwd = lodashApp('const _ = require("lodash");\n_.map([1], String);\n');
+    const dangling = path.join(cwd, "dangling.js");
+    symlinkSync("does-not-exist.js", dangling, "file");
+    const warn = vi.spyOn(logger, "warn");
+
+    await analyze({ cwd });
+    const firstRunWarnings = warn.mock.calls.filter(
+      (call) => typeof call[0] === "object" && call[0] !== null && (call[0] as { file?: string }).file === dangling,
+    ).length;
+    expect(firstRunWarnings).toBe(1);
+
+    await analyze({ cwd });
+    const totalWarnings = warn.mock.calls.filter(
+      (call) => typeof call[0] === "object" && call[0] !== null && (call[0] as { file?: string }).file === dangling,
+    ).length;
+    expect(totalWarnings).toBe(2);
+    warn.mockRestore();
+  });
+
   it("skips a workspace folder or manifest it cannot read with a warning instead of failing", async () => {
     mockOsv({ lodash: [templateAdvisory] });
     const cwd = lodashApp('const _ = require("lodash");\n_.map([1], String);\n');
