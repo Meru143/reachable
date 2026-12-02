@@ -1,3 +1,10 @@
+## [1.0.16](https://github.com/Meru143/reachable/compare/v1.0.15...v1.0.16) (2026-12-02)
+
+
+### Bug Fixes
+
+* scope unreadable-path warnings per run and use O(1) BFS queue pointers ([#17](https://github.com/Meru143/reachable/issues/17)) ([85d5501](https://github.com/Meru143/reachable/commit/85d55017626bed91ed9c6c56db1104c530d29afd))
+
 ## [1.0.15](https://github.com/Meru143/reachable/compare/v1.0.14...v1.0.15) (2026-10-28)
 
 
